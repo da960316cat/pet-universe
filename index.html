@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>毛孩放置宇宙 MVP</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&display=swap" rel="stylesheet">
+    <style>
+        .pixel-text { font-family: 'ZCOOL KuaiLe', cursive; }
+        /* 懸浮球的呼吸燈動畫 (生病時觸發) */
+        @keyframes pulse-red {
+            0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7); }
+            50% { box-shadow: 0 0 0 15px rgba(239, 68, 68, 0); }
+        }
+        .sick-alert { animation: pulse-red 1.5s infinite; background-color: #fca5a5 !important; }
+    </style>
+</head>
+<body class="bg-[#99B898] text-gray-800 flex justify-center items-center min-h-screen p-4 overflow-hidden relative">
+
+    <!-- 🌟 主遊戲介面 (復古 Game Boy 外殼) -->
+    <div id="main-window" class="bg-[#E84A5F] p-6 rounded-3xl shadow-2xl max-w-sm w-full border-8 border-[#3A4F50] transition-all duration-300 transform scale-100 opacity-100">
+        
+        <!-- 頂部：隱藏按鈕 (老闆鍵) -->
+        <div class="flex justify-between items-center mb-4">
+            <div class="flex space-x-2">
+                <div class="w-6 h-2 bg-[#3A4F50] rounded-full opacity-30"></div>
+                <div class="w-6 h-2 bg-[#3A4F50] rounded-full opacity-30"></div>
+            </div>
+            <button onclick="toggleHide()" class="bg-[#3A4F50] hover:bg-gray-800 text-white text-xs px-3 py-1 rounded pixel-text cursor-pointer">
+                [-] 收起去睡覺
+            </button>
+        </div>
+
+        <!-- 螢幕區塊 -->
+        <div class="bg-[#C4E3CB] p-4 rounded-lg border-4 border-[#3A4F50] min-h-[300px] flex flex-col justify-between">
+            
+            <div class="flex justify-between border-b-2 border-[#3A4F50] pb-2 pixel-text text-sm font-bold text-[#3A4F50]">
+                <span id="pet-name">🐱 英短 (健康)</span>
+                <span id="pet-money">💰 存款: 50,000</span>
+            </div>
+
+            <!-- 動態顯示區 -->
+            <div class="text-center my-6">
+                <div id="pet-emoji" class="text-6xl animate-bounce mb-4">🐱</div>
+                
+                <!-- 飢餓值血條 -->
+                <div class="w-full bg-gray-300 rounded-full h-4 border-2 border-[#3A4F50] relative overflow-hidden">
+                    <div id="hunger-bar" class="bg-green-500 h-full transition-all duration-500" style="width: 100%"></div>
+                </div>
+                <p class="text-xs font-bold pixel-text mt-1 text-gray-700">飽食度: <span id="hunger-text">100</span>%</p>
+            </div>
+
+            <!-- 操作區 -->
+            <div class="space-y-2">
+                <button onclick="feedPet()" class="w-full bg-blue-500 hover:bg-blue-600 text-white font-bold py-2 px-4 rounded border-b-4 border-blue-800 active:border-b-0 pixel-text text-sm cursor-pointer">
+                    🐟 餵食主食罐 (-100元 / +20飽食)
+                </button>
+                <button id="heal-btn" onclick="healPet()" class="hidden w-full bg-red-500 hover:bg-red-600 text-white font-bold py-2 px-4 rounded border-b-4 border-red-800 active:border-b-0 pixel-text text-sm cursor-pointer">
+                    🏥 帶去看醫生 (-5000元 / 治癒)
+                </button>
+            </div>
+        </div>
+        
+        <button onclick="resetGame()" class="mt-4 text-xs text-white opacity-50 hover:opacity-100 underline pixel-text w-full text-center cursor-pointer">重置存檔 (測試用)</button>
+    </div>
+
+    <!-- 🌟 懸浮球介面 (縮小時顯示) -->
+    <div id="floating-ball" onclick="toggleHide()" class="hidden fixed bottom-10 right-10 w-20 h-20 bg-white rounded-full border-4 border-[#3A4F50] shadow-2xl flex justify-center items-center cursor-pointer hover:scale-110 transition-transform duration-200 z-50">
+        <span id="ball-emoji" class="text-4xl animate-pulse">🐱💤</span>
+        <!-- 警告小紅點 -->
+        <div id="ball-alert" class="hidden absolute top-0 right-0 w-5 h-5 bg-red-500 rounded-full border-2 border-white"></div>
+    </div>
+
+    <script>
+        // --- 核心引擎：資料結構 ---
+        let state = {
+            hunger: 100,
+            isSick: false,
+            money: 50000,
+            isHidden: false,
+            lastUpdateTime: Date.now()
+        };
+
+        // 為了測試方便：現實 1 秒鐘 = 扣 1 點飢餓
+        const NORMAL_HUNGER_RATE = 1.0; 
+        const HIDDEN_HUNGER_RATE = 0.3; // 隱藏時飢餓掉落速度變 30% (薛丁格福利)
+        const SICK_PROBABILITY_PER_SEC = 0.02; // 每秒有 2% 機率生病 (薛丁格懲罰不變)
+
+        // --- 初始化與讀取存檔 ---
+        function initGame() {
+            let savedState = localStorage.getItem('petTamagotchi');
+            if (savedState) {
+                state = JSON.parse(savedState);
+                calculateOfflineProgress(); // 計算離線/縮小期間發生了什麼事
+            } else {
+                state.lastUpdateTime = Date.now();
+                saveGame();
+            }
+            updateUI();
+            // 啟動遊戲迴圈 (每秒跑一次)
+            setInterval(gameLoop, 1000);
+        }
+
+        // --- 時間差結算引擎 (資工黑魔法) ---
+        function calculateOfflineProgress() {
+            let now = Date.now();
+            let secondsPassed = (now - state.lastUpdateTime) / 1000;
+            
+            if (secondsPassed > 0) {
+                // 1. 結算飢餓值 (根據是否隱藏給予不同速率)
+                let rate = state.isHidden ? HIDDEN_HUNGER_RATE : NORMAL_HUNGER_RATE;
+                state.hunger -= (secondsPassed * rate);
+                if (state.hunger < 0) state.hunger = 0;
+
+                // 2. 結算生病機率 (不論有沒有隱藏，機率一樣殘酷！)
+                // 如果原本沒生病，就骰骰子 (經過的時間越久，越容易中獎)
+                if (!state.isSick) {
+                    let sickChance = 1 - Math.pow((1 - SICK_PROBABILITY_PER_SEC), secondsPassed);
+                    if (Math.random() < sickChance) {
+                        state.isSick = true;
+                        console.log("在背景或離線期間生病了！");
+                    }
+                }
+            }
+            state.lastUpdateTime = now;
+            saveGame();
+        }
+
+        // --- 即時遊戲迴圈 ---
+        function gameLoop() {
+            let now = Date.now();
+            let deltaSeconds = (now - state.lastUpdateTime) / 1000;
+            state.lastUpdateTime = now;
+
+            // 扣飢餓值
+            let rate = state.isHidden ? HIDDEN_HUNGER_RATE : NORMAL_HUNGER_RATE;
+            state.hunger -= (deltaSeconds * rate);
+            if (state.hunger <= 0) {
+                state.hunger = 0;
+                // 餓到底一定會生病
+                state.isSick = true; 
+            }
+
+            // 隨機生病 (每秒擲骰子)
+            if (!state.isSick && state.hunger > 0 && Math.random() < (SICK_PROBABILITY_PER_SEC * deltaSeconds)) {
+                state.isSick = true;
+            }
+
+            updateUI();
+            saveGame();
+        }
+
+        // --- 玩家操作邏輯 ---
+        function feedPet() {
+            if (state.money >= 100) {
+                state.money -= 100;
+                state.hunger += 20;
+                if (state.hunger > 100) state.hunger = 100;
+                updateUI();
+                saveGame();
+            } else {
+                alert("你破產了，買不起罐頭！");
+            }
+        }
+
+        function healPet() {
+            if (state.money >= 5000) {
+                state.money -= 5000;
+                state.isSick = false;
+                updateUI();
+                saveGame();
+            } else {
+                alert("醫療費不足！現實中這就是最痛苦的抉擇...");
+            }
+        }
+
+        function toggleHide() {
+            state.isHidden = !state.isHidden;
+            updateUI();
+            saveGame();
+        }
+
+        function saveGame() {
+            localStorage.setItem('petTamagotchi', JSON.stringify(state));
+        }
+
+        function resetGame() {
+            localStorage.removeItem('petTamagotchi');
+            location.reload();
+        }
+
+        // --- 渲染 UI ---
+        function updateUI() {
+            let mainWindow = document.getElementById('main-window');
+            let floatingBall = document.getElementById('floating-ball');
+
+            if (state.isHidden) {
+                // 進入懸浮球模式
+                mainWindow.classList.add('scale-0', 'opacity-0', 'pointer-events-none');
+                mainWindow.classList.remove('scale-100', 'opacity-100');
+                setTimeout(() => { 
+                    mainWindow.classList.add('hidden'); 
+                    floatingBall.classList.remove('hidden');
+                }, 300);
+
+                // 懸浮球狀態更新
+                document.getElementById('ball-emoji').innerText = state.isSick ? "😿" : "🐱💤";
+                let ballAlert = document.getElementById('ball-alert');
+                
+                // 如果生病或極度飢餓，懸浮球瘋狂閃爍紅燈警告玩家！
+                if (state.isSick || state.hunger < 20) {
+                    floatingBall.classList.add('sick-alert');
+                    ballAlert.classList.remove('hidden');
+                } else {
+                    floatingBall.classList.remove('sick-alert');
+                    ballAlert.classList.add('hidden');
+                }
+
+            } else {
+                // 進入主畫面模式
+                floatingBall.classList.add('hidden');
+                mainWindow.classList.remove('hidden');
+                setTimeout(() => {
+                    mainWindow.classList.remove('scale-0', 'opacity-0', 'pointer-events-none');
+                    mainWindow.classList.add('scale-100', 'opacity-100');
+                }, 10);
+
+                // 主畫面數值更新
+                document.getElementById('pet-money').innerText = `💰 存款: ${state.money.toLocaleString()}`;
+                document.getElementById('hunger-text').innerText = Math.floor(state.hunger);
+                
+                let hungerBar = document.getElementById('hunger-bar');
+                hungerBar.style.width = `${state.hunger}%`;
+
+                let petName = document.getElementById('pet-name');
+                let petEmoji = document.getElementById('pet-emoji');
+                let healBtn = document.getElementById('heal-btn');
+
+                if (state.isSick) {
+                    petName.innerText = "😿 英短 (生病急診中!)";
+                    petName.classList.replace('text-[#3A4F50]', 'text-red-600');
+                    hungerBar.classList.replace('bg-green-500', 'bg-red-500');
+                    petEmoji.innerText = "😿";
+                    petEmoji.classList.remove('animate-bounce');
+                    petEmoji.classList.add('animate-pulse');
+                    healBtn.classList.remove('hidden');
+                } else {
+                    petName.innerText = "🐱 英短 (健康)";
+                    petName.classList.replace('text-red-600', 'text-[#3A4F50]');
+                    
+                    if(state.hunger > 50) hungerBar.classList.replace('bg-red-500', 'bg-green-500');
+                    else if(state.hunger > 20) hungerBar.classList.replace('bg-green-500', 'bg-yellow-500');
+                    else hungerBar.classList.replace('bg-yellow-500', 'bg-red-500');
+
+                    petEmoji.innerText = state.hunger < 30 ? "😾" : "🐱";
+                    petEmoji.classList.add('animate-bounce');
+                    petEmoji.classList.remove('animate-pulse');
+                    healBtn.classList.add('hidden');
+                }
+            }
+        }
+
+        // 啟動！
+        initGame();
+    </script>
+</body>
+</html>
